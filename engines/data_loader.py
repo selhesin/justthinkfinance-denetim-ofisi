@@ -301,3 +301,69 @@ def load_uploaded_files(uploaded_files: list[Any] | None) -> dict[str, Any]:
         }
     payload = tuple((f.name, f.getvalue()) for f in uploaded_files)
     return _load_cached_payload(payload)
+def build_uploaded_inventory(
+    uploaded_files: list[Any] | None,
+    data: dict[str, Any],
+) -> pd.DataFrame:
+    if not uploaded_files:
+        return pd.DataFrame()
+
+    df_inv = data.get("invoices", pd.DataFrame())
+    df_lines = data.get("invoice_lines", pd.DataFrame())
+    df_j = data.get("journal", pd.DataFrame())
+    df_tab = data.get("tables", pd.DataFrame())
+    errors = data.get("errors", [])
+
+    rows: list[dict[str, Any]] = []
+    for idx, f in enumerate(uploaded_files, start=1):
+        fname = getattr(f, "name", f"dosya_{idx}")
+        raw_bytes = f.getvalue() if hasattr(f, "getvalue") else b""
+        size_kb = round(len(raw_bytes) / 1024.0, 2)
+        ext = fname.rsplit(".", 1)[-1].lower() if "." in fname else ""
+
+        inv_cnt = int(df_inv["Dosya"].astype(str).str.contains(fname, regex=False).sum()) if not df_inv.empty and "Dosya" in df_inv.columns else 0
+        line_cnt = int(df_lines["Dosya"].astype(str).str.contains(fname, regex=False).sum()) if not df_lines.empty and "Dosya" in df_lines.columns else 0
+
+        j_cnt = 0
+        borc_sum = 0.0
+        alacak_sum = 0.0
+        if not df_j.empty:
+            j_mask = pd.Series(False, index=df_j.index)
+            if "Dosya" in df_j.columns:
+                j_mask = j_mask | df_j["Dosya"].astype(str).str.contains(fname, regex=False)
+            if "KaynakDosya" in df_j.columns:
+                j_mask = j_mask | df_j["KaynakDosya"].astype(str).eq(fname)
+            sub_j = df_j[j_mask]
+            j_cnt = int(len(sub_j))
+            if not sub_j.empty:
+                borc_sum = round(float(pd.to_numeric(sub_j.get("Borc", 0.0), errors="coerce").fillna(0.0).sum()), 2)
+                alacak_sum = round(float(pd.to_numeric(sub_j.get("Alacak", 0.0), errors="coerce").fillna(0.0).sum()), 2)
+
+        matrah_sum = 0.0
+        kdv_sum = 0.0
+        if not df_inv.empty and "Dosya" in df_inv.columns:
+            sub_inv = df_inv[df_inv["Dosya"].astype(str).str.contains(fname, regex=False)]
+            if not sub_inv.empty:
+                matrah_sum = round(float(pd.to_numeric(sub_inv.get("Matrah", 0.0), errors="coerce").fillna(0.0).sum()), 2)
+                kdv_sum = round(float(pd.to_numeric(sub_inv.get("KDV", 0.0), errors="coerce").fillna(0.0).sum()), 2)
+
+        tab_cnt = int(df_tab["KaynakDosya"].astype(str).eq(fname).sum()) if not df_tab.empty and "KaynakDosya" in df_tab.columns else 0
+        has_err = any(fname in str(e) for e in errors)
+
+        rows.append({
+            "Sira": idx,
+            "DosyaAdi": fname,
+            "Tur": ext.upper(),
+            "Boyut_KB": size_kb,
+            "FaturaAdet": inv_cnt,
+            "KalemSatir": line_cnt,
+            "YevmiyeSatir": j_cnt,
+            "TabloSatir": tab_cnt,
+            "Matrah_TL": matrah_sum,
+            "KDV_TL": kdv_sum,
+            "Borc_TL": borc_sum,
+            "Alacak_TL": alacak_sum,
+            "Durum": "Uyarili" if has_err else "Yuklendi",
+        })
+
+    return pd.DataFrame(rows)
