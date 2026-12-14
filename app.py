@@ -7,11 +7,14 @@ from engines import (
     build_191_gib_list,
     build_excel_dashboard,
     build_financial_statements,
+    build_loaded_vat_comparison,
     build_pareto_80_counterparty,
     build_tax_return_worksheets,
+    build_uploaded_inventory,
     detect_module,
     generate_cfo_and_report,
     load_uploaded_files,
+    query_journal_entries,
     query_ledger_accounts,
     run_benford_analysis,
     run_composite_risk,
@@ -74,10 +77,13 @@ st.markdown(
 
 MODULLER = [
     "KDV Denetimi (191-391)",
+    "Yüklenen KDV & Alış/Satış",
     "Karşıt İnceleme (%80 Pareto)",
     "XML Alış & Satış Fatura Dönüştürücü",
     "İndirilecek KDV Listesi (GİB 191)",
     "Veri Çekme & E-Defter Sorgu",
+    "Yevmiye Sorgu Ekranı",
+    "Yüklenenler Listesi",
     "VUK Denetimi",
     "Mali Tablo Oluşturucu",
     "KDV & Geçici Vergi Beyannamesi",
@@ -124,6 +130,11 @@ with st.sidebar:
         ["CFO & Denetim Raporu", "Müşteri Bilgi Notu (Sirküler)", "Yönetim Kurulu Özeti"],
     )
 
+    with st.expander("Yevmiye Filtreleri"):
+        f_yevmiye_no = st.text_input("Yevmiye No / Parçası", placeholder="Örn: 105 veya -Y-")
+        f_hesap_kodu = st.text_input("Hesap Kodu (virgülle ayır)", placeholder="Örn: 120, 320, 770")
+        f_aciklama = st.text_input("Açıklama / Hesap Adı Ara", placeholder="Örn: kira, temsil, fatura")
+
     with st.expander("Monte Carlo & Vergi Parametreleri"):
         mc_nakit = st.number_input("Başlangıç Nakit (TL)", value=1_000_000.0, step=50_000.0)
         mc_giris = st.number_input("Aylık Ortalama Giriş (TL)", value=650_000.0, step=25_000.0)
@@ -138,7 +149,7 @@ st.markdown(
     """
     <div class="jtf-header">
         <h2>JustThinkFinance | Denetim, Mevzuat & CFO Merkezi</h2>
-        <p>e-Defter & XML Fatura • 191/391 KDV & %80 Karşıt İnceleme • GİB 191 Listesi • VUK & Mali Tablolar • Beyanname Taslağı • Monte Carlo & Benford</p>
+        <p>e-Defter & XML Fatura • 191/391 KDV & Yüklenen KDV • %80 Karşıt İnceleme • GİB 191 Listesi • VUK & Mali Tablolar • Beyanname Taslağı • Monte Carlo & Benford</p>
     </div>
     """,
     unsafe_allow_html=True,
@@ -148,8 +159,13 @@ data = load_uploaded_files(yuklenen)
 for err in data.get("errors", []):
     st.warning(err)
 
+yuklenen_liste_df = build_uploaded_inventory(yuklenen, data)
+if not yuklenen_liste_df.empty:
+    with st.expander("Yüklenen Dosyalar & Kayıt Listesi", expanded=True):
+        st.dataframe(yuklenen_liste_df, use_container_width=True, hide_index=True)
+
 komut = st.text_input(
-    "Komut / Sorgu Yaz (örn: '120 ve 320 bakiyeleri nedir?', 'satış faturalarını incele', 'benford ve nakit riski'):",
+    "Komut / Sorgu Yaz (örn: '120 ve 320 bakiyeleri nedir?', 'yüklenen kdv hesapla', 'yevmiye 12 hareketleri'):",
     placeholder="Komut yaz veya sol menüden modül seçip 'Analizi Başlat' butonuna bas...",
 )
 
@@ -166,6 +182,7 @@ if calistir:
     df_tab = data["tables"]
 
     vat_res = run_vat_191_391_audit(data)
+    yuklenen_kdv_df = build_loaded_vat_comparison(data)
     pareto_df = build_pareto_80_counterparty(data)
     gib_191_df = build_191_gib_list(data)
     tax_sheets = build_tax_return_worksheets(
@@ -175,6 +192,13 @@ if calistir:
     )
     stmts = build_financial_statements(df_j)
     vuk_df = run_vuk_audit(df_j, df_inv)
+    yevmiye_sorgu_df = query_journal_entries(
+        df_j=df_j,
+        soru=komut,
+        yevmiye_no=f_yevmiye_no,
+        hesap_kodu=f_hesap_kodu,
+        aciklama_ara=f_aciklama,
+    )
 
     benford_series = pd.Series(dtype=float)
     if not df_j.empty and "Borc" in df_j.columns:
@@ -200,35 +224,59 @@ if calistir:
         kdv_fark_tl=vat_res["fark"],
     )
 
+    toplam_yuklenen_kdv = (
+        float(yuklenen_kdv_df["YuklenenKDV_CikanKadar"].sum())
+        if not yuklenen_kdv_df.empty and "YuklenenKDV_CikanKadar" in yuklenen_kdv_df.columns
+        else 0.0
+    )
+
     k1, k2, k3, k4 = st.columns(4)
     k1.metric("191 İndirilecek KDV", f"{vat_res['ind_191']:,.2f} TL")
     k2.metric("391 Hesaplanan KDV", f"{vat_res['calc_391']:,.2f} TL")
-    k3.metric("KDV Farkı (391-191)", f"{vat_res['fark']:,.2f} TL", delta=vat_res["durum"])
+    k3.metric("Çıkan Kadar Yüklenen KDV", f"{toplam_yuklenen_kdv:,.2f} TL", delta=vat_res["durum"])
     k4.metric("Bileşik Risk Skoru", f"{risk_res['risk_skoru']} / 100", delta=risk_res["risk_seviyesi"])
 
-    if aktif_modul in ("Veri Çekme & E-Defter Sorgu", "Mali Tablo Oluşturucu"):
+    if aktif_modul == "Yüklenenler Listesi":
+        st.subheader("Yüklenenler Listesi")
+        st.dataframe(yuklenen_liste_df, use_container_width=True, hide_index=True)
+
+    if aktif_modul in ("Veri Çekme & E-Defter Sorgu", "Yevmiye Sorgu Ekranı", "Mali Tablo Oluşturucu"):
+        if not yevmiye_sorgu_df.empty:
+            st.subheader("Yevmiye Sorgu Ekranı")
+            yc1, yc2, yc3 = st.columns(3)
+            yc1.metric("Süzülen Borç", f"{yevmiye_sorgu_df['Borc'].sum():,.2f} TL")
+            yc2.metric("Süzülen Alacak", f"{yevmiye_sorgu_df['Alacak'].sum():,.2f} TL")
+            yc3.metric("Süzülen Net", f"{yevmiye_sorgu_df['Net'].sum():,.2f} TL")
+            st.dataframe(yevmiye_sorgu_df, use_container_width=True, hide_index=True)
+
         sorgu_df = query_ledger_accounts(df_j, komut)
         if not sorgu_df.empty:
-            st.subheader("Hesap / Yevmiye Sorgu Sonucu")
+            st.subheader("Hesap Bazlı Özet")
             st.dataframe(sorgu_df, use_container_width=True, hide_index=True)
-        if not stmts["mizan"].empty:
-            st.subheader("Mizan")
-            st.dataframe(stmts["mizan"], use_container_width=True, hide_index=True)
-        if not stmts["bilanco"].empty:
-            st.subheader("Bilanço Taslağı")
-            st.dataframe(stmts["bilanco"], use_container_width=True, hide_index=True)
-        if not stmts["gelir_tablosu"].empty:
-            st.subheader("Gelir Tablosu Taslağı")
-            st.dataframe(stmts["gelir_tablosu"], use_container_width=True, hide_index=True)
+
+        if aktif_modul == "Mali Tablo Oluşturucu":
+            if not stmts["mizan"].empty:
+                st.subheader("Mizan")
+                st.dataframe(stmts["mizan"], use_container_width=True, hide_index=True)
+            if not stmts["bilanco"].empty:
+                st.subheader("Bilanço Taslağı")
+                st.dataframe(stmts["bilanco"], use_container_width=True, hide_index=True)
+            if not stmts["gelir_tablosu"].empty:
+                st.subheader("Gelir Tablosu Taslağı")
+                st.dataframe(stmts["gelir_tablosu"], use_container_width=True, hide_index=True)
 
     if aktif_modul in (
         "KDV Denetimi (191-391)",
+        "Yüklenen KDV & Alış/Satış",
         "Karşıt İnceleme (%80 Pareto)",
         "XML Alış & Satış Fatura Dönüştürücü",
         "İndirilecek KDV Listesi (GİB 191)",
     ):
         st.subheader("191 / 391 KDV Özeti")
         st.dataframe(vat_res["summary_df"], use_container_width=True, hide_index=True)
+        if not yuklenen_kdv_df.empty:
+            st.subheader("Alış / Satış Karşılaştırma & Çıkan Kadar Yüklenen KDV")
+            st.dataframe(yuklenen_kdv_df, use_container_width=True, hide_index=True)
         if not df_inv.empty:
             st.subheader("XML Fatura Başlıkları")
             st.dataframe(df_inv, use_container_width=True, hide_index=True)
@@ -267,6 +315,7 @@ if calistir:
 
     ozet_baglam = (
         f"191 KDV: {vat_res['ind_191']:,.2f} TL | 391 KDV: {vat_res['calc_391']:,.2f} TL | "
+        f"Çıkan Kadar Yüklenen KDV: {toplam_yuklenen_kdv:,.2f} TL | "
         f"KDV Farkı: {vat_res['fark']:,.2f} TL ({vat_res['durum']})\n"
         f"Risk Skoru: {risk_res['risk_skoru']}/100 ({risk_res['risk_seviyesi']}) | "
         f"Max Benford Sapma: {risk_res['max_benford_sapma']} puan\n"
@@ -297,6 +346,7 @@ if calistir:
         {"Metrik": "Aktif Modül", "Deger": aktif_modul},
         {"Metrik": "191 İndirilecek KDV (TL)", "Deger": round(vat_res["ind_191"], 2)},
         {"Metrik": "391 Hesaplanan KDV (TL)", "Deger": round(vat_res["calc_391"], 2)},
+        {"Metrik": "Çıkan Kadar Yüklenen KDV (TL)", "Deger": round(toplam_yuklenen_kdv, 2)},
         {"Metrik": "KDV Farkı (391-191) (TL)", "Deger": round(vat_res["fark"], 2)},
         {"Metrik": "Bileşik Risk Skoru (0-100)", "Deger": risk_res["risk_skoru"]},
         {"Metrik": "Risk Seviyesi", "Deger": risk_res["risk_seviyesi"]},
@@ -305,6 +355,9 @@ if calistir:
     ]
 
     excel_sheets = {
+        "Yuklenen_Liste": yuklenen_liste_df,
+        "Yevmiye_Sorgu": yevmiye_sorgu_df,
+        "Yuklenen_KDV": yuklenen_kdv_df,
         "KDV_191_391": vat_res["summary_df"],
         "Pareto_80": pareto_df,
         "GIB_191_Liste": gib_191_df,
