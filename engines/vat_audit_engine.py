@@ -201,3 +201,84 @@ def build_tax_return_worksheets(data: dict[str, pd.DataFrame], kkeg_oran: float 
     ])
 
     return {"kdv_beyanname": kdv_df, "gecici_vergi": gecici_df}
+def build_loaded_vat_comparison(data: dict[str, pd.DataFrame]) -> pd.DataFrame:
+    df_inv = data.get("invoices", pd.DataFrame())
+    df_lines = data.get("invoice_lines", pd.DataFrame())
+
+    if df_lines.empty and df_inv.empty:
+        return pd.DataFrame()
+
+    if not df_lines.empty:
+        work = df_lines.copy()
+        for col in ("Miktar", "SatirMatrah", "KDV_Oran", "SatirKDV"):
+            if col not in work.columns:
+                work[col] = 0.0
+            work[col] = pd.to_numeric(work[col], errors="coerce").fillna(0.0)
+
+        hesap_kdv = work["SatirMatrah"] * (work["KDV_Oran"] / 100.0)
+        work["EfektifKDV"] = work["SatirKDV"].where(work["SatirKDV"].abs() > 0, hesap_kdv)
+        work["KalemAnahtar"] = work["Aciklama70"].astype(str).str.strip().str.upper()
+
+        alis_l = work[work["Yon"] == "ALIS"]
+        satis_l = work[work["Yon"] == "SATIS"]
+
+        alis_grp = (
+            alis_l.groupby(["KalemAnahtar", "BirimKod"], as_index=False)
+            .agg(
+                AlisMiktar=("Miktar", "sum"),
+                AlisMatrah=("SatirMatrah", "sum"),
+                AlisKDV=("EfektifKDV", "sum"),
+            )
+        )
+        if not alis_grp.empty:
+            alis_grp["BirimAlisKDV"] = alis_grp.apply(
+                lambda r: (r["AlisKDV"] / r["AlisMiktar"]) if r["AlisMiktar"] > 0 else 0.0,
+                axis=1,
+            )
+        else:
+            alis_grp = pd.DataFrame(columns=["KalemAnahtar", "BirimKod", "AlisMiktar", "AlisMatrah", "AlisKDV", "BirimAlisKDV"])
+
+        satis_grp = (
+            satis_l.groupby(["KalemAnahtar", "BirimKod"], as_index=False)
+            .agg(
+                SatisCikanMiktar=("Miktar", "sum"),
+                SatisMatrah=("SatirMatrah", "sum"),
+                SatisHesaplananKDV=("EfektifKDV", "sum"),
+            )
+        )
+        if satis_grp.empty:
+            satis_grp = pd.DataFrame(columns=["KalemAnahtar", "BirimKod", "SatisCikanMiktar", "SatisMatrah", "SatisHesaplananKDV"])
+
+        comp = pd.merge(satis_grp, alis_grp, on=["KalemAnahtar", "BirimKod"], how="outer").fillna(0.0)
+        comp["CikanKarsilananMiktar"] = comp[["SatisCikanMiktar", "AlisMiktar"]].min(axis=1)
+        comp["YuklenenKDV_CikanKadar"] = (comp["CikanKarsilananMiktar"] * comp["BirimAlisKDV"]).round(2)
+        comp["KDV_Farki_391_Yuklenen"] = (comp["SatisHesaplananKDV"] - comp["YuklenenKDV_CikanKadar"]).round(2)
+        comp["StokKalanMiktar_Tahmini"] = (comp["AlisMiktar"] - comp["SatisCikanMiktar"]).round(2)
+        return comp.sort_values("YuklenenKDV_CikanKadar", ascending=False).reset_index(drop=True)
+
+    alis_f = df_inv[df_inv["Yon"] == "ALIS"]
+    satis_f = df_inv[df_inv["Yon"] == "SATIS"]
+    toplam_alis_matrah = float(alis_f["Matrah"].sum()) if not alis_f.empty else 0.0
+    toplam_alis_kdv = float(alis_f["KDV"].sum()) if not alis_f.empty else 0.0
+    toplam_satis_matrah = float(satis_f["Matrah"].sum()) if not satis_f.empty else 0.0
+    toplam_satis_kdv = float(satis_f["KDV"].sum()) if not satis_f.empty else 0.0
+
+    kdv_yuk_orani = (toplam_alis_kdv / toplam_alis_matrah) if toplam_alis_matrah > 0 else 0.0
+    karsilanan_matrah = min(toplam_satis_matrah, toplam_alis_matrah)
+    yuklenen_kdv = round(karsilanan_matrah * kdv_yuk_orani, 2)
+
+    return pd.DataFrame([{
+        "KalemAnahtar": "GENEL FATURA ÖZETİ",
+        "BirimKod": "TRY",
+        "SatisCikanMiktar": 0.0,
+        "SatisMatrah": round(toplam_satis_matrah, 2),
+        "SatisHesaplananKDV": round(toplam_satis_kdv, 2),
+        "AlisMiktar": 0.0,
+        "AlisMatrah": round(toplam_alis_matrah, 2),
+        "AlisKDV": round(toplam_alis_kdv, 2),
+        "BirimAlisKDV": round(kdv_yuk_orani, 4),
+        "CikanKarsilananMiktar": 0.0,
+        "YuklenenKDV_CikanKadar": yuklenen_kdv,
+        "KDV_Farki_391_Yuklenen": round(toplam_satis_kdv - yuklenen_kdv, 2),
+        "StokKalanMiktar_Tahmini": 0.0,
+    }])
