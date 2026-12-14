@@ -84,6 +84,17 @@ MODULLER = [
     "Monte Carlo, Benford & Risk",
 ]
 
+
+def _df_to_prompt_text(df: pd.DataFrame, max_rows: int = 30) -> str:
+    if not isinstance(df, pd.DataFrame) or df.empty:
+        return "Kayıt yok."
+    sample = df.head(max_rows)
+    try:
+        return sample.to_markdown(index=False)
+    except Exception:
+        return sample.to_string(index=False)
+
+
 with st.sidebar:
     st.markdown("### JustThinkFinance Kontrol")
     secili_modul = st.radio("Denetim / Üretim Modülü", MODULLER, index=0)
@@ -157,7 +168,11 @@ if calistir:
     vat_res = run_vat_191_391_audit(data)
     pareto_df = build_pareto_80_counterparty(data)
     gib_191_df = build_191_gib_list(data)
-    tax_sheets = build_tax_return_worksheets(data, kkeg_oran=kkeg_oran, gecici_oran=gecici_oran / 100.0)
+    tax_sheets = build_tax_return_worksheets(
+        data,
+        kkeg_oran=kkeg_oran,
+        gecici_oran=gecici_oran / 100.0,
+    )
     stmts = build_financial_statements(df_j)
     vuk_df = run_vuk_audit(df_j, df_inv)
 
@@ -179,7 +194,7 @@ if calistir:
         simulasyon_sayisi=mc_sim,
     )
     risk_res = run_composite_risk(
-        vuk_bulgu_sayisi=len(vuk_df[vuk_df["Oncelik"] == "Yuksek"]),
+        vuk_bulgu_sayisi=len(vuk_df[vuk_df["Oncelik"] == "Yuksek"]) if not vuk_df.empty else 0,
         benford_df=benford_df,
         mc_negatif_pct=mc_res["negatif_olasilik_pct"],
         kdv_fark_tl=vat_res["fark"],
@@ -206,7 +221,12 @@ if calistir:
             st.subheader("Gelir Tablosu Taslağı")
             st.dataframe(stmts["gelir_tablosu"], use_container_width=True, hide_index=True)
 
-    if aktif_modul in ("KDV Denetimi (191-391)", "Karşıt İnceleme (%80 Pareto)", "XML Alış & Satış Fatura Dönüştürücü", "İndirilecek KDV Listesi (GİB 191)"):
+    if aktif_modul in (
+        "KDV Denetimi (191-391)",
+        "Karşıt İnceleme (%80 Pareto)",
+        "XML Alış & Satış Fatura Dönüştürücü",
+        "İndirilecek KDV Listesi (GİB 191)",
+    ):
         st.subheader("191 / 391 KDV Özeti")
         st.dataframe(vat_res["summary_df"], use_container_width=True, hide_index=True)
         if not df_inv.empty:
@@ -251,7 +271,7 @@ if calistir:
         f"Risk Skoru: {risk_res['risk_skoru']}/100 ({risk_res['risk_seviyesi']}) | "
         f"Max Benford Sapma: {risk_res['max_benford_sapma']} puan\n"
         f"Monte Carlo P50 Nakit: {mc_res['p50_final']:,.2f} TL | Negatif Olasılık: %{mc_res['negatif_olasilik_pct']:.2f}\n"
-        f"VUK Bulguları:\n{vuk_df.to_markdown(index=False)}"
+        f"VUK Bulguları:\n{_df_to_prompt_text(vuk_df)}"
     )
 
     cfo_yanit, rapor_yanit = generate_cfo_and_report(
