@@ -101,3 +101,57 @@ def build_financial_statements(df_j: pd.DataFrame) -> dict[str, pd.DataFrame]:
     gelir = mizan[mizan["HesapKodu"].str.startswith(("6", "7"))][["HesapKodu", "HesapAdi", "Borc", "Alacak", "Net"]].copy()
 
     return {"mizan": mizan, "bilanco": bilanco, "gelir_tablosu": gelir}
+def query_journal_entries(
+    df_j: pd.DataFrame,
+    soru: str = "",
+    yevmiye_no: str = "",
+    hesap_kodu: str = "",
+    aciklama_ara: str = "",
+    max_rows: int = 500,
+) -> pd.DataFrame:
+    if df_j is None or df_j.empty:
+        return pd.DataFrame()
+
+    work = df_j.copy()
+    for col in ("Tarih", "YevmiyeNo", "HesapKodu", "HesapAdi", "Aciklama"):
+        if col not in work.columns:
+            work[col] = ""
+        work[col] = work[col].astype(str).str.strip()
+
+    for col in ("Borc", "Alacak", "Net"):
+        if col not in work.columns:
+            work[col] = 0.0
+        work[col] = pd.to_numeric(work[col], errors="coerce").fillna(0.0)
+    work["Net"] = work["Borc"] - work["Alacak"]
+
+    if yevmiye_no.strip():
+        yn = yevmiye_no.strip().lower()
+        work = work[work["YevmiyeNo"].str.lower().str.contains(yn, na=False)]
+
+    if hesap_kodu.strip():
+        kodlar = [k.strip() for k in re.split(r"[,\s;]+", hesap_kodu.strip()) if k.strip()]
+        if kodlar:
+            mask_kod = pd.Series(False, index=work.index)
+            for k in kodlar:
+                mask_kod = mask_kod | work["HesapKodu"].str.startswith(k)
+            work = work[mask_kod]
+
+    if aciklama_ara.strip():
+        ak = aciklama_ara.strip().lower()
+        work = work[
+            work["Aciklama"].str.lower().str.contains(ak, na=False)
+            | work["HesapAdi"].str.lower().str.contains(ak, na=False)
+        ]
+
+    if not hesap_kodu.strip() and not aciklama_ara.strip() and (soru or "").strip():
+        kod_adaylari = re.findall(r"\b\d{2,3}\b", soru)
+        if kod_adaylari:
+            mask_s = pd.Series(False, index=work.index)
+            for k in kod_adaylari:
+                mask_s = mask_s | work["HesapKodu"].str.startswith(k)
+            if mask_s.any():
+                work = work[mask_s]
+
+    cols = ["Tarih", "YevmiyeNo", "HesapKodu", "HesapAdi", "Aciklama", "Borc", "Alacak", "Net"]
+    existing_cols = [c for c in cols if c in work.columns]
+    return work[existing_cols].head(max_rows).reset_index(drop=True)
